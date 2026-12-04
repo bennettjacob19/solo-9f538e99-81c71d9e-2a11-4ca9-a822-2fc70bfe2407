@@ -23,6 +23,9 @@
   S4 创建请求未落库即断开 -> 真实重启控制器 -> 查询为空 -> 补跑成功且不重复；
   S5 建成后丢回执 -> 真实重启控制器 -> 查询对账发现已建 Job -> 不再创建；
   S6 多日 4 个计划点 + 每轮额度 3 的多次截断续跑；
+  S7 labelSelector 等值/==/!=/存在/不存在/逗号并列 AND 矩阵、SQL 下推读取
+     计量（命中数=完整清单读取数，首次与零命中同样）、非法选择器 400、
+     创建被拒不影响筛选、新 Job 立即可查、清空后同名重建按新标签筛选；
   另校验 /docs 与 /openapi.json 可访问。
 """
 
@@ -206,6 +209,13 @@ class Stack:
         r = httpx.get(f"{self.api_base}/sim/requests", timeout=10)
         r.raise_for_status()
         return r.json()["items"]
+
+    def api_base_resolved(self) -> str:
+        """返回模拟 API 地址：优先显式 --api-base，否则取控制器健康检查里的配置。"""
+        if self.api_base:
+            return self.api_base.rstrip("/")
+        health = self.get("/api/health")
+        return str(health["api_base_url"]).rstrip("/")
 
     # ------------------------------------------------------------- lifecycle
     def restart_controller(self) -> None:
@@ -580,6 +590,243 @@ def scenario_multi_day_quota_truncation(stack: Stack, rep: Reporter) -> None:
     rep.check("每轮调用数均不超过额度 3", all(r["calls_used"] <= 3 for r in rounds))
 
 
+def scenario_label_selector_optimization(stack: Stack, rep: Reporter) -> None:
+    """S7 labelSelector 优化：语法矩阵 + 下推读取计量 + 创建/拒绝/清空交错。
+
+    直接对模拟 API 发 HTTP（不走控制器），因为本场景验证的是列表接口本身；
+    “丢回执后的查询”由 S5 经控制器完整链路覆盖（对账轮只发 1 次
+    ``drill/slot-uid=...`` 查询即 ok_found）。
+    """
+    rep.section("S7 labelSelector 等值/存在/逗号并列 + 只读取命中清单 + 交错")
+    api_base = stack.api_base_resolved()
+    rep.check("能定位模拟 API 地址", api_base.startswith("http"), f"api={api_base}")
+    http = httpx.Client(base_url=api_base, timeout=15)
+
+    def api_get(path: str, **params: Any) -> httpx.Response:
+        return http.get(path, params=params or None)
+
+    def api_post(path: str, body: dict[str, Any]) -> httpx.Response:
+        return http.post(path, json=body)
+
+    def seed(name: str, labels: dict[str, str], namespace: str = "inspection") -> None:
+        body = {
+            "apiVersion": "batch/v1", "kind": "Job",
+            "metadata": {"name": name, "namespace": namespace, "labels": labels},
+            "spec": {"template": {"spec": {"containers": []}}},
+        }
+        r = api_post(f"/apis/batch/v1/namespaces/{namespace}/jobs", body)
+        assert r.status_code == 201, f"seed {name} failed: {r.status_code} {r.text[:300]}"
+
+    def selector_query(selector: str, namespace: str = "inspection") -> tuple[dict, dict]:
+        """发筛选查询并立即取 last_list 计量（中间不夹其他列表调用）。"""
+        r = api_get(f"/apis/batch/v1/namespaces/{namespace}/jobs",
+                    labelSelector=selector)
+        assert r.status_code == 200, f"selector {selector!r} -> {r.status_code}: {r.text[:300]}"
+        data = r.json()
+        metrics = http.get("/sim/metrics").json()
+        return data, metrics["last_list"]
+
+    try:
+        # ---- /docs 与 OpenAPI 文档化 ----
+        docs = http.get("/docs")
+        spec = http.get("/openapi.json").json()
+        list_op = spec["paths"][
+            "/apis/batch/v1/namespaces/{namespace}/jobs"]["get"]
+        ls_params = [p for p in list_op.get("parameters", [])
+                     if p["name"] == "labelSelector"]
+        desc = ls_params[0].get("description", "") if ls_params else ""
+        rep.check("模拟 API /docs 可访问且 OpenAPI 描述新选择器语法",
+                  docs.status_code == 200 and "swagger" in docs.text.lower()
+                  and bool(ls_params) and "逗号" in desc and "存在" in desc,
+                  f"docs={docs.status_code} param={bool(ls_params)}")
+
+        # ---- 从零构造受控数据集 ----
+        api_post("/sim/reset", {})
+        seed("sel-alpha-01", {
+            "drill/slot-uid": "sel-uid-alpha-01",
+            "drill/schedule": "new-york-daily-0130", "drill/fold": "0", "team": "alpha"})
+        seed("sel-alpha-02", {
+            "drill/slot-uid": "sel-uid-alpha-02",
+            "drill/schedule": "new-york-daily-0130", "drill/fold": "1", "team": "alpha"})
+        seed("sel-beta-01", {
+            "drill/slot-uid": "sel-uid-beta-01",
+            "drill/schedule": "other-schedule", "drill/fold": "0", "team": "beta"})
+        seed("sel-multi-01", {
+            "drill/slot-uid": "sel-uid-multi-01",
+            "drill/schedule": "new-york-daily-0130", "drill/fold": "1",
+            "team": "alpha", "tier": "gold"})
+        seed("sel-other-ns", {
+            "drill/slot-uid": "sel-uid-mon-01",
+            "drill/schedule": "new-york-daily-0130", "drill/fold": "1",
+            "team": "sre"}, namespace="monitoring")
+        rep.check("受控数据集播种 5 个 Job（跨 2 个命名空间）",
+                  http.get("/health").json()["jobs"] == 5)
+
+        # ---- 返回格式与顺序不变 ----
+        data, _ = selector_query("team=alpha")
+        rep.check("JobList 信封格式不变（apiVersion/kind/metadata.resourceVersion）",
+                  set(data.keys()) == {"apiVersion", "kind", "metadata", "items"}
+                  and data["apiVersion"] == "batch/v1" and data["kind"] == "JobList"
+                  and data["metadata"] == {"resourceVersion": "1"})
+        rep.check("结果按 name 升序（沿用原顺序）",
+                  [j["metadata"]["name"] for j in data["items"]]
+                  == ["sel-alpha-01", "sel-alpha-02", "sel-multi-01"],
+                  f"names={[j['metadata']['name'] for j in data['items']]}")
+
+        # ---- 语法矩阵 ----
+        cases = [
+            ("等值 slot-uid（控制器对账所用）",
+             "drill/slot-uid=sel-uid-alpha-02", ["sel-alpha-02"]),
+            ("== 等值别名",
+             "drill/slot-uid==sel-uid-alpha-02", ["sel-alpha-02"]),
+            ("逗号并列 AND（schedule+fold）",
+             "drill/schedule=new-york-daily-0130,drill/fold=1",
+             ["sel-alpha-02", "sel-multi-01"]),
+            ("等值+存在并列（team=alpha,tier）",
+             "team=alpha,tier", ["sel-multi-01"]),
+            ("存在+不存在并列（!tier,team=alpha）",
+             "!tier,team=alpha", ["sel-alpha-01", "sel-alpha-02"]),
+            ("不等值 !=（fold!=0）",
+             "drill/fold!=0", ["sel-alpha-02", "sel-multi-01"]),
+            ("裸键存在（team）",
+             "team", ["sel-alpha-01", "sel-alpha-02", "sel-beta-01", "sel-multi-01"]),
+            ("键不存在（!tier）",
+             "!tier", ["sel-alpha-01", "sel-alpha-02", "sel-beta-01"]),
+            ("零命中",
+             "drill/schedule=does-not-exist", []),
+        ]
+        for title, selector, expected in cases:
+            data, last = selector_query(selector)
+            names = [j["metadata"]["name"] for j in data["items"]]
+            same_job = all(
+                all(_clause_holds(j["metadata"]["labels"], clause)
+                    for clause in selector.split(","))
+                for j in data["items"]
+            )
+            rep.check(f"S7 选择器：{title}", names == expected and same_job,
+                      f"selector={selector} names={names}")
+            rep.check(f"S7 计量：{title} 只读取命中完整清单",
+                      last["pushed_down"] is True
+                      and last["manifests_read"] == len(expected)
+                      and last["sql_rows"] == len(expected)
+                      and last["items_returned"] == len(expected),
+                      f"read={last['manifests_read']} rows={last['sql_rows']} "
+                      f"returned={last['items_returned']} pushed={last['pushed_down']}")
+
+        # ---- 命名空间隔离 ----
+        data, _ = selector_query("drill/slot-uid", namespace="monitoring")
+        rep.check("namespace 路径限定仍然生效（monitoring 仅 1 个）",
+                  [j["metadata"]["name"] for j in data["items"]] == ["sel-other-ns"])
+
+        # ---- 非法选择器 400 ----
+        bad = api_get("/apis/batch/v1/namespaces/inspection/jobs",
+                       labelSelector="=broken")
+        rep.check("非法 labelSelector 返回 K8s 风格 400",
+                  bad.status_code == 400 and bad.json().get("reason") == "BadRequest",
+                  f"status={bad.status_code} body={bad.text[:160]}")
+
+        # ---- 创建被拒不影响筛选 ----
+        before, _ = selector_query("team=alpha")
+        before_names = [j["metadata"]["name"] for j in before["items"]]
+        r_bad_name = api_post("/apis/batch/v1/namespaces/inspection/jobs",
+                              {"metadata": {"name": "Bad_Name",
+                                            "namespace": "inspection",
+                                            "labels": {"drill/slot-uid": "x", "team": "alpha"}},
+                               "spec": {}})
+        r_no_label = api_post("/apis/batch/v1/namespaces/inspection/jobs",
+                               {"metadata": {"name": "no-slot-label",
+                                             "namespace": "inspection",
+                                             "labels": {"team": "alpha"}}, "spec": {}})
+        # 与首个种子 sel-alpha-01 完全同名同 slot -> 409 AlreadyExists
+        dup_alpha01 = {
+            "apiVersion": "batch/v1", "kind": "Job",
+            "metadata": {"name": "sel-alpha-01", "namespace": "inspection",
+                         "labels": {
+                             "drill/slot-uid": "sel-uid-alpha-01",
+                             "drill/schedule": "new-york-daily-0130",
+                             "drill/fold": "0", "team": "alpha"}},
+            "spec": {},
+        }
+        r_dup = api_post("/apis/batch/v1/namespaces/inspection/jobs", dup_alpha01)
+        rep.check("被拒创建分别为 422/422/409",
+                  r_bad_name.status_code == 422
+                  and r_no_label.status_code == 422
+                  and r_dup.status_code == 409,
+                  f"{r_bad_name.status_code}/{r_no_label.status_code}/{r_dup.status_code}")
+        after, last = selector_query("team=alpha")
+        after_names = [j["metadata"]["name"] for j in after["items"]]
+        rep.check("创建被拒后筛选结果与计量不受影响",
+                  after_names == before_names == ["sel-alpha-01", "sel-alpha-02", "sel-multi-01"]
+                  and last["manifests_read"] == 3,
+                  f"before={before_names} after={after_names} read={last['manifests_read']}")
+
+        # ---- 新 Job 建成后立即可查 ----
+        seed("sel-fresh-01", {
+            "drill/slot-uid": "sel-uid-fresh-01", "team": "gamma",
+            "drill/schedule": "just-created"})
+        data, last = selector_query("team=gamma,drill/schedule=just-created")
+        rep.check("新 Job 提交后立即被复合筛选命中且只读取 1 份清单",
+                  [j["metadata"]["name"] for j in data["items"]] == ["sel-fresh-01"]
+                  and last["manifests_read"] == 1,
+                  f"names={[j['metadata']['name'] for j in data['items']]} read={last['manifests_read']}")
+
+        # ---- 请求日志保留选择器审计轨迹（此刻日志含本场景全部矩阵查询）----
+        reqs = http.get("/sim/requests").json()["items"]
+        selector_logs = [q for q in reqs if q["method"] == "GET" and "labelSelector=" in q["path"]]
+        compound_logged = [q for q in selector_logs if "drill%2Fschedule" in q["path"]
+                           or "drill/schedule" in q["path"]]
+        rep.check("/sim/requests 记录了带 labelSelector 的查询路径（含复合选择器）",
+                  len(selector_logs) >= 10 and len(compound_logged) >= 3,
+                  f"selector_logs={len(selector_logs)} compound={len(compound_logged)}")
+
+        # ---- 清空后重建同名 Job，按新标签筛选 ----
+        api_post("/sim/reset", {})
+        seed("sel-reuse", {"drill/slot-uid": "reuse-old-uid", "drill/gen": "old"})
+        data_old, _ = selector_query("drill/gen=old")
+        rep.check("清空前同名 Job 的旧标签可筛到",
+                  [j["metadata"]["name"] for j in data_old["items"]] == ["sel-reuse"])
+        api_post("/sim/reset", {})
+        seed("sel-reuse", {"drill/slot-uid": "reuse-new-uid", "drill/gen": "new"})
+        data_old_after, last_old = selector_query("drill/gen=old")
+        data_new, last_new = selector_query("drill/gen=new")
+        rep.check("清空重建同名 Job 后旧标签零命中（读取 0 份）",
+                  data_old_after["items"] == [] and last_old["manifests_read"] == 0)
+        rep.check("按新标签筛到重建的同名 Job 且标签为新提交状态",
+                  [j["metadata"]["name"] for j in data_new["items"]] == ["sel-reuse"]
+                  and data_new["items"][0]["metadata"]["labels"]["drill/slot-uid"]
+                  == "reuse-new-uid" and last_new["manifests_read"] == 1,
+                  f"labels={data_new['items'][0]['metadata']['labels'] if data_new['items'] else None}")
+
+        # 最后一次 /sim/reset 会清空请求日志；清空重建后的两次筛选仍应留下审计轨迹
+        final_reqs = http.get("/sim/requests").json()["items"]
+        final_selector_logs = [q for q in final_reqs
+                                if q["method"] == "GET" and "labelSelector=" in q["path"]]
+        rep.check("清空重建后新标签筛选同样写入请求日志",
+                  len(final_selector_logs) >= 2
+                  and any("drill%2Fgen" in q["path"] or "drill/gen" in q["path"]
+                          for q in final_selector_logs),
+                  f"final_selector_logs={[q['path'][:120] for q in final_selector_logs]}")
+    finally:
+        http.close()
+
+
+def _clause_holds(labels: dict[str, str], clause: str) -> bool:
+    """S7 内联用的极简子句判定（与 app.label_selector 同语义的独立交叉核对）。"""
+    clause = clause.strip()
+    if not clause:
+        return True
+    if clause.startswith("!"):
+        return clause[1:].strip() not in labels
+    for op in ("==", "!=", "="):
+        if op in clause:
+            key, value = clause.split(op, 1)
+            key, value = key.strip(), value.strip()
+            if op == "=" or op == "==":
+                return labels.get(key) == value
+            return str(labels.get(key, "")) != value
+    return clause in labels
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="CronJob 补跑演练端到端自测")
     parser.add_argument("--base-url", default=None, help="已运行控制器地址（远程模式）")
@@ -630,6 +877,7 @@ def main() -> int:
         scenario_disconnect_restart_catchup(stack, rep)
         scenario_receipt_lost_restart_reconcile(stack, rep)
         scenario_multi_day_quota_truncation(stack, rep)
+        scenario_label_selector_optimization(stack, rep)
     except Exception as exc:  # noqa: BLE001
         rep.check("脚本异常中断", False, repr(exc))
         import traceback

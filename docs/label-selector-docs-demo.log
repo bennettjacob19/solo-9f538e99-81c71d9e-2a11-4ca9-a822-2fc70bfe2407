@@ -1,0 +1,84 @@
+[ready] 模拟 API /health -> 200
+[ready] 控制器 /api/health -> 200
+
+==============================================================================
+A. 模拟 API 的 /docs 与 OpenAPI（http://localhost:8001/docs）
+==============================================================================
+GET /docs -> 200; Swagger UI 标记=True
+labelSelector 参数 location= query required= False
+description 摘要: K8s 风格标签选择器；多个逗号分隔的条件按 AND 处理，且必须由同一个 Job 同时满足。支持：  - 等值：`drill/slot-uid=0130-20261101T0530Z` 或 `key==value`； - 不等值：`drill/fold!=1`； - 标签存在：`drill/slot-uid`；标签不存在：`!tier`； - 逗号并列：`drill/schedule=new-york-daily-0130,drill ...
+Swagger 内置示例: ['equality_slot', 'compound_and', 'existence', 'not_exists', 'zero_hit']
+
+==============================================================================
+B. 准备受控数据（POST /sim/reset 后经 K8s API 建 4 个 Job）
+==============================================================================
+POST demo-alpha-01 -> 201
+POST demo-alpha-02 -> 201
+POST demo-gold-01 -> 201
+POST demo-ops-01 -> 201
+GET /health -> {'status': 'ok', 'service': 'simulated-k8s-api', 'jobs': 4}
+
+==============================================================================
+C. 在 /docs 中逐个尝试 labelSelector（等值/存在/逗号并列/零命中）
+==============================================================================
+
+labelSelector='drill/slot-uid=demo-uid-alpha-02'
+  HTTP 200 kind=JobList resourceVersion=1 items=['demo-alpha-02']
+  读取计量: manifests_read=1 sql_rows=1 pushed_down=True elapsed_ms=0.155
+
+labelSelector='drill/schedule=daily-0130,drill/fold=1'
+  HTTP 200 kind=JobList resourceVersion=1 items=['demo-alpha-02', 'demo-gold-01']
+  读取计量: manifests_read=2 sql_rows=2 pushed_down=True elapsed_ms=0.16
+
+labelSelector='team=alpha,tier'
+  HTTP 200 kind=JobList resourceVersion=1 items=['demo-gold-01']
+  读取计量: manifests_read=1 sql_rows=1 pushed_down=True elapsed_ms=0.125
+
+labelSelector='!tier,team=alpha'
+  HTTP 200 kind=JobList resourceVersion=1 items=['demo-alpha-01', 'demo-alpha-02']
+  读取计量: manifests_read=2 sql_rows=2 pushed_down=True elapsed_ms=0.188
+
+labelSelector='team'
+  HTTP 200 kind=JobList resourceVersion=1 items=['demo-alpha-01', 'demo-alpha-02', 'demo-gold-01', 'demo-ops-01']
+  读取计量: manifests_read=4 sql_rows=4 pushed_down=True elapsed_ms=0.193
+
+labelSelector='drill/schedule=zero-hit'
+  HTTP 200 kind=JobList resourceVersion=1 items=[]
+  读取计量: manifests_read=0 sql_rows=0 pushed_down=True elapsed_ms=0.097
+
+==============================================================================
+D. 非法选择器 -> 400 K8s Status；创建被拒不影响筛选；新 Job 立即可查
+==============================================================================
+非法选择器: 400 BadRequest - 无法解析 labelSelector '=broken': 无法解析标签选择器子句 '=broken'
+被拒创建: 非法名=422 重复=409；筛选 before=['demo-alpha-01', 'demo-alpha-02', 'demo-gold-01'] after=['demo-alpha-01', 'demo-alpha-02', 'demo-gold-01']
+新建 demo-fresh-01 -> 201；立即 team=gamma 命中=['demo-fresh-01']
+
+==============================================================================
+E. 控制器链路：丢回执后重启对账（控制器 :8000 /docs 的同一套操作）
+==============================================================================
+控制器健康: ok | API 可达: True | api: http://127.0.0.1:8001
+POST /api/drill/config -> 200 slots= ['inspect-ny-20261101t0530z', 'inspect-ny-20261101t0630z'] api_reset= True
+时钟推进到 2026-11-01T07:30Z
+故障武装: drop_response_after_commit active= True
+
+第 1 轮: quota=4 calls_used=4 created=1 reconciled=0 skipped_expired=0 failed=0 uncertain=1 waiting_quota=0 status=completed
+  call#1 query  list_jobs    slot=0130-20261101T0530Z HTTP=200 result=ok_empty
+  call#2 create create_job   slot=0130-20261101T0530Z HTTP=201 result=error_receipt_lost_after_commit
+  call#3 query  list_jobs    slot=0130-20261101T0630Z HTTP=200 result=ok_empty
+  call#4 create create_job   slot=0130-20261101T0630Z HTTP=201 result=ok
+第一个计划点状态: uncertain | last_result: error_receipt_lost_after_commit
+模拟 API 实际 Job: ['inspect-ny-20261101t0530z', 'inspect-ny-20261101t0630z']
+
+POST /api/controller/restart（进程内运行时重载；真实进程重启见 self_test S5）
+restarted= True pid= 442 slots_persisted= 2
+
+对账轮: quota=3 calls_used=1 created=0 reconciled=1 skipped_expired=0 failed=0 uncertain=0 waiting_quota=0 status=completed
+  call#1 query  list_jobs    slot=0130-20261101T0530Z HTTP=200 result=ok_found
+对账后第一个计划点: created | last_result: reconciled_by_query | actual= inspect-ny-20261101t0530z
+API 最后一次列表计量（对账查询）: selector=drill/slot-uid=0130-20261101T0530Z read=1 returned=1 pushed=True
+对账后 API Job 数: 2 （无重复创建）
+
+==============================================================================
+演示完成：模拟 API /docs = http://127.0.0.1:8001/docs；控制器 /docs = http://127.0.0.1:8000/docs
+==============================================================================
+全部演示步骤执行完毕。

@@ -1,0 +1,412 @@
+{
+  "generated_at_utc": "2026-12-04T22:13:42.942674+00:00",
+  "python": "3.11.2",
+  "sqlite_version": "3.40.1",
+  "repo_root": "/workspace",
+  "data_dir": "/tmp/cron-drill-label-volume",
+  "db_path": "/tmp/cron-drill-label-volume/k8s_api.db",
+  "seed_note": "已按基线表结构播种旧卷 5 个 Job",
+  "seed_job_names": [
+    "inspect-ny-20261031t0530z",
+    "inspect-ny-20261101t0530z",
+    "inspect-ny-20261101t0630z",
+    "ops-nightly-backup",
+    "monitor-prod-01"
+  ],
+  "runs": [
+    {
+      "run": 1,
+      "pid": 312,
+      "startup_health": {
+        "status": "ok",
+        "service": "simulated-k8s-api",
+        "jobs": 5
+      },
+      "startup_metrics": {
+        "list_calls": 0,
+        "filtered_list_calls": 0,
+        "full_manifest_reads_total": 0,
+        "jobs_count": 5
+      },
+      "first_filter": {
+        "selector": "drill/schedule=new-york-daily-0130,drill/fold=1",
+        "namespace": "inspection",
+        "names": [
+          "inspect-ny-20261101t0630z"
+        ],
+        "item_count": 1,
+        "last_list": {
+          "selector": "drill/schedule=new-york-daily-0130,drill/fold=1",
+          "clause_count": 2,
+          "namespace": "inspection",
+          "pushed_down": true,
+          "sql_rows": 1,
+          "manifests_read": 1,
+          "items_returned": 1,
+          "elapsed_ms": 0.336
+        },
+        "metrics_totals": {
+          "list_calls": 1,
+          "filtered_list_calls": 1,
+          "full_manifest_reads_total": 1,
+          "jobs_count": 5
+        }
+      },
+      "zero_hit": {
+        "selector": "drill/schedule=new-york-daily-0130,drill/fold=9",
+        "namespace": "inspection",
+        "names": [],
+        "item_count": 0,
+        "last_list": {
+          "selector": "drill/schedule=new-york-daily-0130,drill/fold=9",
+          "clause_count": 2,
+          "namespace": "inspection",
+          "pushed_down": true,
+          "sql_rows": 0,
+          "manifests_read": 0,
+          "items_returned": 0,
+          "elapsed_ms": 0.166
+        },
+        "metrics_totals": {
+          "list_calls": 2,
+          "filtered_list_calls": 2,
+          "full_manifest_reads_total": 1,
+          "jobs_count": 5
+        }
+      },
+      "matrix": [
+        {
+          "selector": "drill/slot-uid",
+          "namespace": "inspection",
+          "names": [
+            "inspect-ny-20261031t0530z",
+            "inspect-ny-20261101t0530z",
+            "inspect-ny-20261101t0630z",
+            "ops-nightly-backup"
+          ],
+          "item_count": 4,
+          "last_list": {
+            "selector": "drill/slot-uid",
+            "clause_count": 1,
+            "namespace": "inspection",
+            "pushed_down": true,
+            "sql_rows": 4,
+            "manifests_read": 4,
+            "items_returned": 4,
+            "elapsed_ms": 0.278
+          },
+          "metrics_totals": {
+            "list_calls": 3,
+            "filtered_list_calls": 3,
+            "full_manifest_reads_total": 5,
+            "jobs_count": 5
+          }
+        },
+        {
+          "selector": "drill/gen=legacy",
+          "namespace": "inspection",
+          "names": [
+            "inspect-ny-20261031t0530z",
+            "inspect-ny-20261101t0530z",
+            "inspect-ny-20261101t0630z",
+            "ops-nightly-backup"
+          ],
+          "item_count": 4,
+          "last_list": {
+            "selector": "drill/gen=legacy",
+            "clause_count": 1,
+            "namespace": "inspection",
+            "pushed_down": true,
+            "sql_rows": 4,
+            "manifests_read": 4,
+            "items_returned": 4,
+            "elapsed_ms": 0.245
+          },
+          "metrics_totals": {
+            "list_calls": 4,
+            "filtered_list_calls": 4,
+            "full_manifest_reads_total": 9,
+            "jobs_count": 5
+          }
+        },
+        {
+          "selector": "team=ops",
+          "namespace": "inspection",
+          "names": [
+            "ops-nightly-backup"
+          ],
+          "item_count": 1,
+          "last_list": {
+            "selector": "team=ops",
+            "clause_count": 1,
+            "namespace": "inspection",
+            "pushed_down": true,
+            "sql_rows": 1,
+            "manifests_read": 1,
+            "items_returned": 1,
+            "elapsed_ms": 0.136
+          },
+          "metrics_totals": {
+            "list_calls": 5,
+            "filtered_list_calls": 5,
+            "full_manifest_reads_total": 10,
+            "jobs_count": 5
+          }
+        },
+        {
+          "selector": "drill/slot-uid",
+          "namespace": "monitoring",
+          "names": [
+            "monitor-prod-01"
+          ],
+          "item_count": 1,
+          "last_list": {
+            "selector": "drill/slot-uid",
+            "clause_count": 1,
+            "namespace": "monitoring",
+            "pushed_down": true,
+            "sql_rows": 1,
+            "manifests_read": 1,
+            "items_returned": 1,
+            "elapsed_ms": 0.142
+          },
+          "metrics_totals": {
+            "list_calls": 6,
+            "filtered_list_calls": 6,
+            "full_manifest_reads_total": 11,
+            "jobs_count": 5
+          }
+        },
+        {
+          "selector": null,
+          "namespace": null,
+          "names": [
+            "inspect-ny-20261031t0530z",
+            "inspect-ny-20261101t0530z",
+            "inspect-ny-20261101t0630z",
+            "monitor-prod-01",
+            "ops-nightly-backup"
+          ],
+          "item_count": 5,
+          "last_list": {
+            "selector": null,
+            "clause_count": 0,
+            "namespace": null,
+            "pushed_down": false,
+            "sql_rows": 5,
+            "manifests_read": 5,
+            "items_returned": 5,
+            "elapsed_ms": 0.153
+          },
+          "metrics_totals": {
+            "list_calls": 7,
+            "filtered_list_calls": 6,
+            "full_manifest_reads_total": 16,
+            "jobs_count": 5
+          }
+        }
+      ]
+    },
+    {
+      "run": 2,
+      "pid": 318,
+      "startup_health": {
+        "status": "ok",
+        "service": "simulated-k8s-api",
+        "jobs": 6
+      },
+      "startup_metrics": {
+        "list_calls": 0,
+        "filtered_list_calls": 0,
+        "full_manifest_reads_total": 0,
+        "jobs_count": 6
+      },
+      "first_filter": {
+        "selector": "drill/schedule=volume-rebirth",
+        "namespace": "inspection",
+        "names": [
+          "vol-rebirth-job"
+        ],
+        "item_count": 1,
+        "last_list": {
+          "selector": "drill/schedule=volume-rebirth",
+          "clause_count": 1,
+          "namespace": "inspection",
+          "pushed_down": true,
+          "sql_rows": 1,
+          "manifests_read": 1,
+          "items_returned": 1,
+          "elapsed_ms": 0.353
+        },
+        "metrics_totals": {
+          "list_calls": 1,
+          "filtered_list_calls": 1,
+          "full_manifest_reads_total": 1,
+          "jobs_count": 6
+        }
+      },
+      "legacy_checks": [
+        {
+          "selector": "drill/gen=legacy",
+          "namespace": "inspection",
+          "names": [
+            "inspect-ny-20261031t0530z",
+            "inspect-ny-20261101t0530z",
+            "inspect-ny-20261101t0630z",
+            "ops-nightly-backup"
+          ],
+          "item_count": 4,
+          "last_list": {
+            "selector": "drill/gen=legacy",
+            "clause_count": 1,
+            "namespace": "inspection",
+            "pushed_down": true,
+            "sql_rows": 4,
+            "manifests_read": 4,
+            "items_returned": 4,
+            "elapsed_ms": 0.155
+          },
+          "metrics_totals": {
+            "list_calls": 2,
+            "filtered_list_calls": 2,
+            "full_manifest_reads_total": 5,
+            "jobs_count": 6
+          }
+        },
+        {
+          "selector": "drill/schedule=new-york-daily-0130,drill/fold=1",
+          "namespace": "inspection",
+          "names": [
+            "inspect-ny-20261101t0630z"
+          ],
+          "item_count": 1,
+          "last_list": {
+            "selector": "drill/schedule=new-york-daily-0130,drill/fold=1",
+            "clause_count": 2,
+            "namespace": "inspection",
+            "pushed_down": true,
+            "sql_rows": 1,
+            "manifests_read": 1,
+            "items_returned": 1,
+            "elapsed_ms": 0.189
+          },
+          "metrics_totals": {
+            "list_calls": 3,
+            "filtered_list_calls": 3,
+            "full_manifest_reads_total": 6,
+            "jobs_count": 6
+          }
+        },
+        {
+          "selector": "drill/slot-uid",
+          "namespace": "inspection",
+          "names": [
+            "inspect-ny-20261031t0530z",
+            "inspect-ny-20261101t0530z",
+            "inspect-ny-20261101t0630z",
+            "ops-nightly-backup",
+            "vol-rebirth-job"
+          ],
+          "item_count": 5,
+          "last_list": {
+            "selector": "drill/slot-uid",
+            "clause_count": 1,
+            "namespace": "inspection",
+            "pushed_down": true,
+            "sql_rows": 5,
+            "manifests_read": 5,
+            "items_returned": 5,
+            "elapsed_ms": 0.192
+          },
+          "metrics_totals": {
+            "list_calls": 4,
+            "filtered_list_calls": 4,
+            "full_manifest_reads_total": 11,
+            "jobs_count": 6
+          }
+        },
+        {
+          "selector": null,
+          "namespace": null,
+          "names": [
+            "inspect-ny-20261031t0530z",
+            "inspect-ny-20261101t0530z",
+            "inspect-ny-20261101t0630z",
+            "monitor-prod-01",
+            "ops-nightly-backup",
+            "vol-rebirth-job"
+          ],
+          "item_count": 6,
+          "last_list": {
+            "selector": null,
+            "clause_count": 0,
+            "namespace": null,
+            "pushed_down": false,
+            "sql_rows": 6,
+            "manifests_read": 6,
+            "items_returned": 6,
+            "elapsed_ms": 0.22
+          },
+          "metrics_totals": {
+            "list_calls": 5,
+            "filtered_list_calls": 4,
+            "full_manifest_reads_total": 17,
+            "jobs_count": 6
+          }
+        }
+      ],
+      "legacy_get_one": {
+        "status": 200,
+        "labels": {
+          "app.kubernetes.io/name": "cron-inspection",
+          "drill/schedule": "new-york-daily-0130",
+          "drill/timezone": "America/New_York",
+          "drill/slot-uid": "0130-20261101T0530Z",
+          "drill/fold": "0",
+          "drill/gen": "legacy"
+        }
+      },
+      "startup_request_log_entries": [
+        {
+          "method": "STARTUP",
+          "path": "/",
+          "detail": "simulated k8s api ready, db=/tmp/cron-drill-label-volume/k8s_api.db"
+        },
+        {
+          "method": "STARTUP",
+          "path": "/",
+          "detail": "simulated k8s api ready, db=/tmp/cron-drill-label-volume/k8s_api.db"
+        }
+      ]
+    }
+  ],
+  "interleaving": [
+    {
+      "phase": "create_new_job_between_starts",
+      "create_status": 201,
+      "created_name": "vol-rebirth-job",
+      "immediate_query": {
+        "names": [
+          "vol-rebirth-job"
+        ],
+        "manifests_read": 1
+      }
+    },
+    {
+      "phase": "rejected_creates_then_filter",
+      "rejected_status": [
+        422,
+        422,
+        409
+      ],
+      "filter_after": {
+        "selector": "drill/schedule=new-york-daily-0130,drill/fold=1",
+        "names": [
+          "inspect-ny-20261101t0630z"
+        ],
+        "manifests_read": 1
+      }
+    }
+  ],
+  "errors": []
+}

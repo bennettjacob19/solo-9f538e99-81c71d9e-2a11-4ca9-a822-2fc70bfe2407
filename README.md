@@ -38,7 +38,7 @@
 
 | 服务 | 入口 | 端口 | 数据库 | 职责 |
 |---|---|---|---|---|
-| `api`（模拟 Kubernetes API Server） | `app/api_server.py` | 8001 | `/data/k8s_api.db` | 实现 Batch/v1 Job 的 `GET 列表（labelSelector）/ POST 创建 / GET 单个`；Job 表 `name` 主键 + `drill/slot-uid` 唯一；记录 API 请求日志；提供 `/sim/jobs`、`/sim/requests`、`/sim/reset` |
+| `api`（模拟 Kubernetes API Server） | `app/api_server.py` | 8001 | `/data/k8s_api.db` | 实现 Batch/v1 Job 的 `GET 列表（labelSelector：`=`/`==` 等值、`!=`、`key` 存在、`!key` 不存在、逗号并列 AND，谓词下推 SQLite 只读取命中完整清单）/ POST 创建 / GET 单个；Job 表 `name` 主键 + `drill/slot-uid` 唯一；记录 API 请求日志（含查询串）；提供 `/sim/jobs`、`/sim/requests`、`/sim/metrics`（清单读取计量）、`/sim/reset` |
 | `controller`（演练控制器） | `app/main.py` | 8000 | `/data/controller.db` | `/docs` 操作面；场景配置、虚拟时钟、故障注入、轮次执行、重启、全部查询与 Markdown 报告 |
 
 控制器通过真实 HTTP（`httpx`）调用 API 服务，Compose 内地址为
@@ -86,6 +86,36 @@
 - `GET /api/calls?round_id=&slot_uid=`：全部 API 调用明细；
 - `GET /api/report`：直接返回中文 Markdown 演练报告（计划点表 + 每轮调用表）；
 - 模拟 API 侧 `GET http://localhost:8001/sim/jobs`、`/sim/requests` 可独立核对“是否真的建成/请求是否到达”。
+
+### 6. labelSelector 优化：语法完整化 + 筛选下推 + 读取计量（本次增强）
+
+控制器为**丢回执的计划点**对账时，查询形如
+`GET /apis/batch/v1/namespaces/inspection/jobs?labelSelector=drill/slot-uid=<uid>`。
+旧实现会读出同命名空间全部 Job 的完整清单再在 Python 里过滤，且只支持
+`key=value` 与裸键存在。本次改造（详见
+[`docs/label-selector-optimization.md`](docs/label-selector-optimization.md)）：
+
+- 新增 `app/label_selector.py`：支持 `key=value`/`key==value` 等值、
+  `key!=value` 不等、`key` 存在、`!key` 不存在、**逗号并列 AND（多个条件
+  须由同一个 Job 满足）**；非法语法返回 K8s 风格 400。
+- `K8sStore.list_jobs` 把标签谓词翻译成对同一行 `manifest` 的
+  `json_extract` SQL 谓词（键/值全部参数绑定），**SQL 只返回命中行、
+  只反序列化命中的完整清单**；返回信封、字段与 `ORDER BY name` 顺序不变。
+  标签判定与返回清单来自同一 SQL 语句的同一已提交行，配合存储锁与
+  autocommit，保证“标签和清单来自同一份已提交状态”。
+- 新增 `GET /sim/metrics`：`last_list.manifests_read` 表示本次筛选实际
+  读取的完整清单份数（= 命中数；首次查询与零命中同样成立），并累计
+  `full_manifest_reads_total`。
+- 旧 SQLite 卷无需迁移：表结构未变，新代码直接打开基线卷；无 JSON1 的
+  极端环境自动降级为 Python 参考匹配。
+- 实测：`pytest` **58 passed**（新增 `tests/test_label_selector.py` 45 项）；
+  `scripts/self_test.py` 新增 S7 后 **85/85 通过**；
+  `scripts/volume_restart_measure.py` 用同一旧卷启动两次、中间建 1 Job，
+  记录首次筛选读取数为 **第 1 次 1 份（5 个旧 Job 的卷、复合选择器命中 1）、
+  零命中 0 份；第 2 次启动卷内 6 Job、首次新标签筛选 1 份**
+  （证据 [`docs/label-selector-measurement.md`](docs/label-selector-measurement.md)）；
+  双服务栈 `/docs` 演示转录见
+  [`docs/label-selector-docs-demo.log`](docs/label-selector-docs-demo.log)。
 
 ---
 
@@ -258,18 +288,24 @@ Uvicorn 0.34.0、httpx 0.28.1、Pydantic 2.10.4、pytest 8.3.4；
 
 ### 1. 自动化测试
 
-- `pytest tests/ -q`：**13 passed**
+- `pytest tests/ -q`：**58 passed**
   - `tests/test_timeplan.py`（7 项）：拨回日双瞬间/偏移/fold、Job 名稳定、
     相邻日偏移、多日排序、2025 年拨回同样双时刻、ISO 解析；
   - `tests/test_reconcile.py`（6 项）：双时刻额度跨轮、额度 1 卡在查询后、
-    断开+重启+补跑、丢回执+重启对账去重、过期跳过、分阶段时钟部分过期。
+    断开+重启+补跑、丢回执+重启对账去重、过期跳过、分阶段时钟部分过期；
+  - `tests/test_label_selector.py`（45 项，本次新增）：选择器语法矩阵与
+    非法 400、SQL 下推结果与 Python 参考一致、`manifests_read==命中数`
+    （首次/零命中）、顺序/信封不变、被拒创建不影响筛选、新 Job 立即可查、
+    清空后同名重建按新标签筛选、旧表结构 SQLite 卷可查、TestClient HTTP 层
+    与 `/docs`/OpenAPI/`/sim/metrics`。
   - 其中“重启”用关闭并重新打开同一 SQLite 文件模拟进程重启，
     内存 Fake API 跨重启保留 Job。
 
 ### 2. 端到端自测（真实 HTTP + 真实进程重启）
 
 `scripts/self_test.py` 默认 `spawn-local` 模式自动拉起两个 uvicorn 进程，
-**52/52 项检查全部通过**（退出码 0），覆盖 S0–S6：
+**85/85 项检查全部通过**（退出码 0），覆盖 S0–S7（S7 为本次新增的
+labelSelector 专项，33 项）：
 
 | 场景 | 验证点 | 结果 |
 |---|---|---|
@@ -280,20 +316,34 @@ Uvicorn 0.34.0、httpx 0.28.1、Pydantic 2.10.4、pytest 8.3.4；
 | S4 | **断开未落库**：台账 `request_sent=0`、API 仅 1 Job、POST 日志仅 1 条；**真实 kill 控制器进程（pid 383→389）并重启**；重启后状态恢复；补跑先 `ok_empty` 再 `ok`；最终 2 Job 无重复 | ✅ 13 项 |
 | S5 | **建成丢回执**：失败调用保留 HTTP 201；API 侧已有 2 Job、2 条 POST；**真实重启（pid 389→395）**；对账轮仅 1 次 `query/ok_found`；第一点全程仅 1 次创建调用 | ✅ 11 项 |
 | S6 | 三日 4 时刻；每轮额度 3 经 4 轮（3/3/3/2 次调用）全部建成；Job 名含 `20261031t0530z / 20261101t0530z / 20261101t0630z / 20261102t0630z`；每轮不超额度 | ✅ |
+| S7 | **labelSelector 优化专项（33 项）**：`=`/`==`/`!=`/裸键/`!key`/逗号 AND 矩阵与独立参考判定一致；每项计量 `manifests_read==命中数`（零命中 0）且 `pushed_down=true`；信封/顺序不变；非法选择器 400；422/422/409 被拒创建后筛选不变；新 Job 立即可查；两次清空后同名 `sel-reuse` 按新标签（`reuse-new-uid`）命中、旧标签零命中；请求日志含选择器审计 | ✅ |
 
 证据文件：
 
-- 逐项结果表（脚本生成）：[`docs/selftest-report.md`](docs/selftest-report.md)
-- 完整控制台输出（含两次真实重启的 PID 与全部 PASS 明细）：
+- 逐项结果表（脚本生成）：[`docs/selftest-report.md`](docs/selftest-report.md)（本次为 **85/85**）
+- 完整控制台输出（含 S4/S5 两次真实重启的 PID 与全部 PASS 明细）：
   [`docs/selftest-console.log`](docs/selftest-console.log)
+- labelSelector 优化专题（实现内容/实测/待补）：
+  [`docs/label-selector-optimization.md`](docs/label-selector-optimization.md)
+- 旧卷两次启动计量（题目指定数字）：
+  [`docs/label-selector-measurement.md`](docs/label-selector-measurement.md)
+  与原始数据 [`docs/label-selector-measurement.json`](docs/label-selector-measurement.json)
+- 双服务栈 `/docs` 演示 + 丢回执对账转录：
+  [`docs/label-selector-docs-demo.log`](docs/label-selector-docs-demo.log)
+  （驱动脚本 `scripts/docs_demo.py`；旧卷计量脚本
+  `scripts/volume_restart_measure.py`）
 - 另以 `scripts/run_local.sh` 起常驻栈、用 `--base-url/--api-base` 远程模式
-  跑同一套脚本：**52/52 通过**（该模式重启走 `POST /api/controller/restart`）。
+  跑同一套脚本（该模式重启走 `POST /api/controller/restart`）；本次还用与
+  Compose 相同的 uvicorn 命令/环境语义在本机起双栈跑 `scripts/docs_demo.py`，
+  退出码 0。
 - 手工边界检查：错误停摆顺序/空推进/`quota=0`/非法故障模式均 422，
   未到恢复时刻跑轮次 409，未知轮次 404，`GET /api/report` 返回中文 Markdown；
-  `docker-compose.yml` 通过 YAML 解析与服务/依赖/环境变量结构校验。
+  `docker-compose.yml` 通过 YAML 解析与服务/依赖/环境变量/卷结构校验。
 
-**题目点名的两项自测均已实测通过**：双时刻分别建成（S1/S6），
-断开后重启补跑且不重复（S4）；丢回执重启对账（S5）为额外加固验证。
+**题目点名的自测均已实测通过**：双时刻分别建成（S1/S6），
+断开后重启补跑且不重复（S4）；丢回执重启对账（S5，对账查询即优化后的
+`drill/slot-uid=` 选择器，计量读取 1 份命中清单）；筛选与创建、清空交错
+（S7 + 旧卷计量脚本 + docs_demo D/E 节）。
 
 ---
 
@@ -312,41 +362,55 @@ Uvicorn 0.34.0、httpx 0.28.1、Pydantic 2.10.4、pytest 8.3.4；
 │   ├── timeplan.py             # 纽约 DST 双 01:30 -> UTC 瞬间（含往返校验）
 │   ├── schemas.py              # /docs 请求模型与校验
 │   ├── controller_db.py        # 控制器 SQLite（config/clock/slots/rounds/calls/fault/events）
-│   ├── k8s_store.py            # 模拟 API SQLite（k8s_jobs + 请求日志，唯一约束）
+│   ├── k8s_store.py            # 模拟 API SQLite（k8s_jobs + 请求日志，唯一约束；选择器 SQL 下推与读取计量）
+│   ├── label_selector.py       # 【新增】labelSelector 解析器 + SQL JSON 谓词 + Python 参考匹配
 │   ├── k8s_client.py           # httpx 客户端、两类故障注入、Job 清单构造
 │   ├── reconcile.py            # 轮次引擎：过期清扫/额度/先查后建/状态流转
-│   ├── api_server.py           # 模拟 K8s API FastAPI（:8001）
+│   ├── api_server.py           # 模拟 K8s API FastAPI（:8001，完整 labelSelector 文档/400、/sim/metrics）
 │   └── main.py                 # 控制器 FastAPI（:8000，/docs 与全部查询端点）
 ├── scripts/
-│   ├── self_test.py            # 52 项 E2E（spawn 自动双进程+真实重启 / remote / --docker）
+│   ├── self_test.py            # 85 项 E2E（S0–S7；spawn 自动双进程+真实重启 / remote / --docker）
+│   ├── volume_restart_measure.py# 【新增】旧卷两次启动+首次筛选完整清单读取计量，产出 docs/label-selector-measurement.*
+│   ├── docs_demo.py            # 【新增】对常驻双栈执行 /docs 同款选择器演示 + 丢回执对账
 │   └── run_local.sh            # 本地双进程一键启动
 ├── tests/
+│   ├── conftest.py             # 【新增】pytest 临时 SQLite 环境隔离
 │   ├── test_timeplan.py        # 7 项时区测试
-│   └── test_reconcile.py       # 6 项轮次/故障/重启测试
+│   ├── test_reconcile.py       # 6 项轮次/故障/重启测试
+│   └── test_label_selector.py  # 【新增】45 项选择器/下推/交错/旧卷/HTTP 测试
 └── docs/
-    ├── selftest-report.md      # 最近一次 E2E 逐项报告
-    └── selftest-console.log    # 最近一次 E2E 完整控制台日志
+    ├── selftest-report.md      # 最近一次 E2E 逐项报告（85/85）
+    ├── selftest-console.log    # 最近一次 E2E 完整控制台日志
+    ├── label-selector-optimization.md  # 【新增】本次优化的实现/实测/待补专报
+    ├── label-selector-measurement.md   # 【新增】旧卷两次启动计量表（脚本生成）
+    ├── label-selector-measurement.json# 【新增】计量原始数据
+    └── label-selector-docs-demo.log    # 【新增】/docs 双栈演示转录
 ```
 
-交付前已核对：`python -m compileall` 与两应用导入均通过；
-`pytest` 13/13；E2E 52/52；工作区无残留测试进程与临时数据库
-（自测数据在 `/tmp/cron-drill-selftest-*`，仓库内不产生 `data/`）。
+交付前已核对：`python -m compileall app scripts tests` 与两应用导入均通过；
+`pytest` **58/58**；E2E **85/85**（退出码 0）；旧卷计量脚本与
+`docs_demo.py` 均退出码 0；工作区无残留测试进程、仓库内不产生 `data/`
+或 `*.db`（测试/演示/旧卷数据均在 `/tmp`，证据落 `docs/`）。
 
 ---
 
 ## 七、待补事项与已知限制（如实说明）
 
 1. **Docker Compose 未在本沙箱实际执行**：该环境没有 `docker`/`docker-compose`
-   二进制、当前用户非 root 且无 sudo，`unshare -Ur` 被内核拒绝
-   （无法 rootless Docker）。因此 `docker compose up --build` 尚未在此机器实跑；
-   已完成的等价验证是：用与 Compose 完全相同的 uvicorn 启动命令、相同的
-   环境变量语义（仅 API 地址由容器名 `api:8001` 换为 `127.0.0.1:端口`）
-   跑通双进程全链路与真实进程重启；`docker-compose.yml` 已通过 YAML 与结构校验，
-   依赖版本与本地实测安装一致。在有 Docker 的环境请执行
-   `docker compose up --build` 后运行
-   `.venv/bin/python scripts/self_test.py --docker`（脚本的 Docker 模式已实现，
-   会自动 `compose up --build -d` 并用 `docker compose restart controller`
-   做重启，但该路径在本机未能验证）。
+   二进制、无 docker socket、当前用户非 root 且无 sudo，`unshare -Ur` 被内核
+   拒绝（无法 rootless Docker）。因此 `docker compose up --build` 尚未在此机器
+   实跑；已完成的等价验证是：用与 Compose 完全相同的 uvicorn 启动命令、相同的
+   环境变量语义（仅 API 地址由容器名 `api:8001` 换为 `127.0.0.1:8001`、
+   `/data` 卷换为共享 `/tmp` 目录）跑通双服务栈，`scripts/docs_demo.py`
+   对其完成 `/docs` 选择器演示与丢回执对账（退出码 0，转录
+   `docs/label-selector-docs-demo.log`）；`scripts/self_test.py` spawn 模式
+   85/85（含真实控制器进程重启）；`docker-compose.yml` 已通过 YAML 与
+   服务/依赖/环境变量/卷结构校验，依赖版本与本地实测安装一致。在有 Docker
+   的环境请执行 `docker compose up --build` 后运行
+   `.venv/bin/python scripts/self_test.py --docker`（脚本的 Docker 模式已
+   实现，会自动 `compose up --build -d` 并用 `docker compose restart controller`
+   做重启，但该路径在本机未能验证）；旧卷两次启动计量可运行
+   `python scripts/volume_restart_measure.py`。
 2. **故障是确定性的传输层模拟**：`disconnect_before_write` 采用“不发出请求 +
    抛出模拟断连”的方式（台账与 API 请求日志可证明未到达/未落库），
    没有制造真实 TCP RST、半开连接或网络分区；`drop_response_after_commit`
@@ -355,9 +419,11 @@ Uvicorn 0.34.0、httpx 0.28.1、Pydantic 2.10.4、pytest 8.3.4；
 3. **虚拟时钟手动推进、轮次显式触发**：这是题目“推进时钟 + 每轮设额度”的
    演练形态，没有后台定时 worker 自动跑轮；接入真实 CronJob 控制器时，
    `run_round` 的对账逻辑可直接复用，时钟换成真实时间与 `startingDeadlineSeconds`。
-4. **模拟 K8s API 只覆盖 Job 最小表面**（list/create/get + 等值标签选择器、
-   K8s 风格 409/404 响应），不执行容器、不涉及 RBAC/etcd/真实 CronJob 控制器；
-   Job 清单中的 `bitnami/kubectl` 巡检命令不会真正拉取执行。
+4. **模拟 K8s API 只覆盖 Job 最小表面**（list/create/get +
+   等值/存在/逗号并列 labelSelector（含 `==`/`!=`）与 K8s 风格 400/409/404
+   响应、`/sim/metrics` 读取计量），不执行容器、不涉及 RBAC/etcd/真实
+   CronJob 控制器；选择器尚未实现 set-based `in/notin`；Job 清单中的
+   `bitnami/kubectl` 巡检命令不会真正拉取执行。
 5. 未配置 ruff/mypy/CI；未做浏览器级 Swagger 点击自动化（已校验 `/docs`
    返回 200、OpenAPI 含端点与预填示例）。
 6. 默认剧本固定在 **2026-11-01**（2026 年拨回日）；`timezone/local_time/dates`
